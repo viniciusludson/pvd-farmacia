@@ -3,7 +3,6 @@ generator client {
   output   = "../src/generated/prisma"
 }
 
-// Prisma 7: a URL do banco fica no arquivo de config (prisma.config.ts)
 datasource db {
   provider = "postgresql"
 }
