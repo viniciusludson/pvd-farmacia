@@ -1,0 +1,297 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+// Prisma 7: a URL do banco fica no arquivo de config (prisma.config.ts)
+datasource db {
+  provider = "postgresql"
+}
+
+// ───────── Enums ─────────
+
+enum Role {
+  ADMIN
+  PHARMACIST
+  CASHIER
+}
+
+enum Tarja {
+  LIVRE
+  VERMELHA
+  PRETA
+}
+
+enum PaymentMethod {
+  DINHEIRO
+  PIX
+  CARTAO_DEBITO
+  CARTAO_CREDITO
+}
+
+enum SaleStatus {
+  COMPLETED
+  CANCELED
+}
+
+enum CashSessionStatus {
+  OPEN
+  CLOSED
+}
+
+enum CashMovementType {
+  SANGRIA
+  SUPRIMENTO
+}
+
+enum StockMovementType {
+  ENTRY
+  SALE
+  RETURN
+  ADJUSTMENT
+  LOSS
+}
+
+// ───────── Autenticação (Better Auth) ─────────
+
+model User {
+  id            String   @id @default(cuid())
+  name          String
+  email         String   @unique
+  emailVerified Boolean  @default(false)
+  image         String?
+  role          Role     @default(CASHIER)
+  active        Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @default(now()) @updatedAt
+
+  sessions Session[]
+  accounts Account[]
+
+  cashSessions   CashSession[]
+  sales          Sale[]
+  stockMovements StockMovement[]
+}
+
+model Session {
+  id        String   @id
+  expiresAt DateTime
+  token     String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  ipAddress String?
+  userAgent String?
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Account {
+  id                    String    @id
+  accountId             String
+  providerId            String
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([userId])
+}
+
+model Verification {
+  id         String   @id
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
+}
+
+// ───────── Clientes ─────────
+
+model Customer {
+  id        String   @id @default(cuid())
+  name      String
+  cpf       String?  @unique
+  phone     String?
+  createdAt DateTime @default(now())
+
+  sales Sale[]
+}
+
+// ───────── Produtos e estoque ─────────
+
+model Product {
+  id                   String   @id @default(cuid())
+  barcode              String   @unique
+  name                 String
+  activeIngredient     String?
+  manufacturer         String?
+  anvisaRegistry       String?
+  ncm                  String?
+  tarja                Tarja    @default(LIVRE)
+  requiresPrescription Boolean  @default(false)
+  controlled           Boolean  @default(false)
+  price                Decimal  @db.Decimal(10, 2)
+  costPrice            Decimal  @db.Decimal(10, 2)
+  minStock             Int      @default(0)
+  active               Boolean  @default(true)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  batches   Batch[]
+  saleItems SaleItem[]
+
+  @@index([name])
+}
+
+// Estoque é controlado por lote (FEFO: vence primeiro, sai primeiro)
+model Batch {
+  id          String   @id @default(cuid())
+  productId   String
+  batchNumber String
+  expiresAt   DateTime @db.Date
+  quantity    Int
+  costPrice   Decimal  @db.Decimal(10, 2)
+  createdAt   DateTime @default(now())
+
+  product         Product         @relation(fields: [productId], references: [id])
+  saleItemBatches SaleItemBatch[]
+  stockMovements  StockMovement[]
+
+  @@unique([productId, batchNumber])
+  @@index([productId, expiresAt])
+}
+
+model StockMovement {
+  id        String            @id @default(cuid())
+  batchId   String
+  userId    String
+  saleId    String?
+  type      StockMovementType
+  quantity  Int // positivo = entrada, negativo = saída
+  note      String?
+  createdAt DateTime          @default(now())
+
+  batch Batch @relation(fields: [batchId], references: [id])
+  user  User  @relation(fields: [userId], references: [id])
+  sale  Sale? @relation(fields: [saleId], references: [id])
+
+  @@index([batchId])
+}
+
+// ───────── Caixa ─────────
+
+model CashSession {
+  id            String            @id @default(cuid())
+  userId        String
+  status        CashSessionStatus @default(OPEN)
+  openingAmount Decimal           @db.Decimal(10, 2)
+  closingAmount Decimal?          @db.Decimal(10, 2)
+  openedAt      DateTime          @default(now())
+  closedAt      DateTime?
+
+  user      User           @relation(fields: [userId], references: [id])
+  sales     Sale[]
+  movements CashMovement[]
+
+  @@index([userId, status])
+}
+
+model CashMovement {
+  id            String           @id @default(cuid())
+  cashSessionId String
+  type          CashMovementType
+  amount        Decimal          @db.Decimal(10, 2)
+  reason        String?
+  createdAt     DateTime         @default(now())
+
+  cashSession CashSession @relation(fields: [cashSessionId], references: [id])
+}
+
+// ───────── Vendas ─────────
+
+model Sale {
+  id            String     @id @default(cuid())
+  number        Int        @unique @default(autoincrement())
+  cashSessionId String
+  userId        String
+  customerId    String?
+  status        SaleStatus @default(COMPLETED)
+  subtotal      Decimal    @db.Decimal(10, 2)
+  discount      Decimal    @default(0) @db.Decimal(10, 2)
+  total         Decimal    @db.Decimal(10, 2)
+  createdAt     DateTime   @default(now())
+  canceledAt    DateTime?
+
+  cashSession    CashSession             @relation(fields: [cashSessionId], references: [id])
+  user           User                    @relation(fields: [userId], references: [id])
+  customer       Customer?               @relation(fields: [customerId], references: [id])
+  items          SaleItem[]
+  payments       Payment[]
+  prescription   ControlledPrescription?
+  stockMovements StockMovement[]
+
+  @@index([createdAt])
+}
+
+model SaleItem {
+  id        String  @id @default(cuid())
+  saleId    String
+  productId String
+  quantity  Int
+  unitPrice Decimal @db.Decimal(10, 2)
+  discount  Decimal @default(0) @db.Decimal(10, 2)
+  total     Decimal @db.Decimal(10, 2)
+
+  sale    Sale            @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  product Product         @relation(fields: [productId], references: [id])
+  batches SaleItemBatch[]
+}
+
+// Um item pode consumir mais de um lote (FEFO)
+model SaleItemBatch {
+  id         String @id @default(cuid())
+  saleItemId String
+  batchId    String
+  quantity   Int
+
+  saleItem SaleItem @relation(fields: [saleItemId], references: [id], onDelete: Cascade)
+  batch    Batch    @relation(fields: [batchId], references: [id])
+}
+
+model Payment {
+  id     String        @id @default(cuid())
+  saleId String
+  method PaymentMethod
+  amount Decimal       @db.Decimal(10, 2)
+
+  sale Sale @relation(fields: [saleId], references: [id], onDelete: Cascade)
+}
+
+// Registro de receita para controlados (base para o SNGPC)
+model ControlledPrescription {
+  id                 String   @id @default(cuid())
+  saleId             String   @unique
+  patientName        String
+  patientDocument    String
+  prescriberName     String
+  prescriberCouncil  String // ex.: CRM
+  prescriberNumber   String
+  prescriberUf       String
+  prescriptionNumber String?
+  prescriptionDate   DateTime @db.Date
+  createdAt          DateTime @default(now())
+
+  sale Sale @relation(fields: [saleId], references: [id])
+}
